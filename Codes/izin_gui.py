@@ -109,12 +109,18 @@ EXCEL_GORUNUR = (".xlsx", ".xlsm", ".xls", ".xlsb", ".csv")
 EXCEL_TIPLERI = [(f"Excel / tablo ({', '.join(EXCEL_GORUNUR)})", _uzanti_desenleri(EXCEL_GORUNUR)),
                  ("Tüm dosyalar (*.*)", "*.*")]
 PDF_TIPLERI = [("PDF belgesi (.pdf)", _uzanti_desenleri((".pdf",))), ("Tüm dosyalar (*.*)", "*.*")]
+# 🔴 İZİN Excel penceresi PDF'leri de GÖSTERİR. Windows'ta operatör izin PDF'lerini de bu tuştan
+#   seçmeye çalışıyordu; pencere yalnız Excel gösterdiği için "otomasyon PDF'leri görmüyor" sanıldı
+#   (2026-12-21). Seçilen dosya türüne göre doğru alana konur — bkz. _pick_excel.
+IZIN_SECIM_GORUNUR = EXCEL_GORUNUR + (".pdf",)
+IZIN_SECIM_TIPLERI = [(f"Excel ve PDF ({', '.join(IZIN_SECIM_GORUNUR)})", _uzanti_desenleri(IZIN_SECIM_GORUNUR)),
+                      EXCEL_TIPLERI[0], ("Tüm dosyalar (*.*)", "*.*")]
 
 # 🔴 SÜRÜM DAMGASI — exe'nin İÇİNE gömülür. Depodaki 'Etkin Otomasyon.exe' bir BUILD ÇIKTISIDIR:
 # kodu güncelleyip depoyu yenilemek onu DEĞİŞTİRMEZ, yeniden build edilene kadar eski kodu çalıştırır.
 # Bir kez "yeni sürümü indirdim ama hiçbir şey değişmemiş" diye vakit kaybedildi (2026-09-04).
 # Bu damga arayüzün üst şeridinde ve log'un ilk satırında görünür → hangi build olduğu belli olur.
-SURUM = "2026-11-24.1"
+SURUM = "2026-12-21.1"
 
 def _domain(url: str) -> str:
     return urllib.parse.urlsplit(url or "").netloc.lower()
@@ -759,7 +765,7 @@ class IzinGUI:
         row3.pack(fill="x")
         ctk.CTkEntry(row3, textvariable=self.excel_path, height=40, corner_radius=14, fg_color=UI["input"],
                      border_color=UI["border"], text_color=UI["text"]).pack(side="left", fill="x", expand=True)
-        ctk.CTkButton(row3, text="DOSYA SEÇ", command=self._pick_excel, width=112, height=40, corner_radius=14,
+        ctk.CTkButton(row3, text="EXCEL SEÇ", command=self._pick_excel, width=112, height=40, corner_radius=14,
                       fg_color=UI["card_hover"], hover_color=UI["border"], text_color=UI["text"],
                       font=("Helvetica", 10, "bold")).pack(side="left", padx=(8, 0))
         ctk.CTkButton(b3, text="Excel formatını görüntüle  →", command=self._info_excel, height=28,
@@ -1421,23 +1427,62 @@ class IzinGUI:
             self._son_klasor[anahtar] = yol
             self._ayar_yaz(son_klasor=dict(self._son_klasor))   # kalıcı — bkz. __init__
 
+    def _coklu_sec(self, **kw) -> list:
+        """Çoklu dosya penceresi → normalize edilmiş yol listesi (iptal: boş liste)."""
+        secilen = filedialog.askopenfilenames(parent=self.root, **kw)
+        # Tk bazı platformlarda tuple yerine tek dizgi döndürebilir → splitlist ile normalize et.
+        if isinstance(secilen, (tuple, list)):
+            dosyalar = list(secilen)
+        else:
+            dosyalar = list(self.root.tk.splitlist(secilen)) if secilen else []
+        return [os.path.normpath(f) for f in dosyalar]
+
     def _pick_excel(self):
+        """İzin Excel'ini seçtirir; aynı pencerede seçilen PDF'leri izin belgesi olarak alır.
+
+        🔴 Windows'ta operatör izin PDF'lerini de bu tuştan seçmeye çalışıyordu. Pencere yalnız Excel
+        gösterdiği için PDF'ler "yok" görünüyor, sorun otomasyona yazılıyordu. Artık pencere ikisini de
+        gösterir ve dosya TÜRÜNE göre doğru alana koyar — hangi tuştan girildiği fark etmez.
+        """
         self._modal_oncesi()      # topmost log penceresi dosya diyaloğunun ÖNÜNE geçmesin
         bas = self._baslangic_klasoru("izin_excel", izin_frozen.masaustu(), izin_frozen.belgeler(),
                                       izin_frozen.indirilenler(), uzantilar=EXCEL_GORUNUR)
         self._secici_teshis("İzin Excel'i", bas)
-        f = filedialog.askopenfilename(
-            parent=self.root,
-            title="İzin Excel'i seç",
-            filetypes=self._tipleri_duzenle(EXCEL_TIPLERI, bas, EXCEL_GORUNUR),
+        dosyalar = self._coklu_sec(
+            title="İzin Excel'ini seç  (izin PDF'leri de buradan seçilebilir)",
+            filetypes=self._tipleri_duzenle(IZIN_SECIM_TIPLERI, bas, IZIN_SECIM_GORUNUR),
             initialdir=bas)
-        self._secici_teshis("İzin Excel'i", bas, f)
-        if f and not self._excel_uygun_mu(f):
+        pdfler = [f for f in dosyalar if f.lower().endswith(".pdf")]
+        tablolar = [f for f in dosyalar if not f.lower().endswith(".pdf")]
+        # 🔴 Log'a DOSYA ADI yazılmaz (çalışan bilgisi taşır) — yalnız adetler.
+        self._secici_teshis("İzin Excel'i", bas,
+                            f"{len(tablolar)} tablo · {len(pdfler)} PDF" if dosyalar else "")
+        if not dosyalar:
             return
-        if f:
-            self.excel_path.set(f)
-            self._klasoru_hatirla("izin_excel", f, dosya_mi=True)
-            self._set_status("İzin Excel'i seçildi", "info")
+        notlar = []                               # operatöre kutuyla söylenecekler
+        pdf_alindi = bool(pdfler) and self._cur_park().belge_klasoru_destekli
+        if pdf_alindi:
+            self._belge_dosyalarini_al(pdfler)
+        elif pdfler:
+            notlar.append(f"Seçili park izin belgesi istemiyor; {len(pdfler)} PDF alınmadı.")
+        excel_alindi = False
+        if len(tablolar) > 1:
+            notlar.append(f"{len(tablolar)} tablo dosyası seçtiniz; İzin Excel'i TEK dosyadır (personel ve "
+                          "izin günlerinin listesi). Kişisel izin formlarının Excel hâli seçilmez, yalnız "
+                          "PDF'leri seçilir.")
+        elif tablolar and self._excel_uygun_mu(tablolar[0]):
+            self.excel_path.set(tablolar[0])
+            self._klasoru_hatirla("izin_excel", tablolar[0], dosya_mi=True)
+            excel_alindi = True
+        if excel_alindi:
+            self._set_status("İzin Excel'i seçildi" + (f" · {len(pdfler)} PDF alındı" if pdf_alindi else ""),
+                             "info")
+        elif not tablolar and not self.excel_path.get().strip():
+            notlar.append("İzin Excel'i henüz seçilmedi: EXCEL SEÇ ile listeyi (.xlsx / .xlsm) seçin.")
+        if notlar:
+            if pdf_alindi:
+                notlar.insert(0, f"{len(pdfler)} PDF “İzin belgeleri” alanına alındı.")
+            messagebox.showinfo("Dosya seçimi", "\n\n".join(notlar))
 
     def _secici_teshis(self, tip: str, baslangic: str, sonuc: str = None):
         """Dosya seçme sorunlarında kör kalmayalım: hangi diyalog, nereden açıldı, ne seçildi.
@@ -1508,15 +1553,9 @@ class IzinGUI:
                 parent=self.root, initialdir=bas, mustexist=True,
                 title=f"{p.code} — kişisel izin PDF'lerinin klasörünü seçin")
         else:
-            secilen = filedialog.askopenfilenames(
-                parent=self.root, initialdir=bas, filetypes=PDF_TIPLERI,
+            dosyalar = self._coklu_sec(
+                initialdir=bas, filetypes=PDF_TIPLERI,
                 title=f"{p.code} — kişisel izin PDF'lerini seçin (Ctrl+A: hepsi)")
-            # Tk bazı platformlarda tuple yerine tek dizgi döndürebilir → splitlist ile normalize et.
-            if isinstance(secilen, (tuple, list)):
-                dosyalar = list(secilen)
-            else:
-                dosyalar = list(self.root.tk.splitlist(secilen)) if secilen else []
-            dosyalar = [os.path.normpath(f) for f in dosyalar]
             if not dosyalar:
                 return
             pdf_disi = [os.path.basename(f) for f in dosyalar if not f.lower().endswith(".pdf")]
@@ -1524,16 +1563,7 @@ class IzinGUI:
                 messagebox.showerror("İzin belgeleri", "Portal yalnız PDF kabul ediyor. PDF olmayan dosyalar:\n\n"
                                      + "\n".join(pdf_disi[:10]))
                 return
-            klasorler = {os.path.dirname(f) for f in dosyalar}
-            self._belge_dosyalari = dosyalar
-            self._belge_gosterim = (f"{len(dosyalar)} PDF seçildi · "
-                                    f"{next(iter(klasorler)) if len(klasorler) == 1 else 'birden çok klasör'}")
-            self.belge_path.set(self._belge_gosterim)
-            self._klasoru_hatirla("belge", dosyalar[0], dosya_mi=True)
-            self.belge_lbl.configure(text=f"{len(dosyalar)} PDF seçildi. Kişi ve dosya eşleşmelerini görmek "
-                                          "için “Belgeleri denetle”yi seçin.", text_color=UI["muted"])
-            self._log(f"[SEÇİCİ] {len(dosyalar)} kişisel PDF seçildi.\n")
-            self._set_status("Belge kaynağı seçildi", "info")
+            self._belge_dosyalarini_al(dosyalar)
             return
         if not yol:
             return
@@ -1550,6 +1580,19 @@ class IzinGUI:
             ozet = (f"{os.path.basename(yol)} içinde {adet} PDF bulundu. "
                     "Kişi ve dosya eşleşmelerini görmek için “Belgeleri denetle”yi seçin.")
         self.belge_lbl.configure(text=ozet, text_color=UI["muted"])
+        self._set_status("Belge kaynağı seçildi", "info")
+
+    def _belge_dosyalarini_al(self, dosyalar: list):
+        """Seçilen kişisel PDF'leri belge kaynağı yap — PDF SEÇ ve Excel penceresi aynı yolu kullanır."""
+        klasorler = {os.path.dirname(f) for f in dosyalar}
+        self._belge_dosyalari = dosyalar
+        self._belge_gosterim = (f"{len(dosyalar)} PDF seçildi · "
+                                f"{next(iter(klasorler)) if len(klasorler) == 1 else 'birden çok klasör'}")
+        self.belge_path.set(self._belge_gosterim)
+        self._klasoru_hatirla("belge", dosyalar[0], dosya_mi=True)
+        self.belge_lbl.configure(text=f"{len(dosyalar)} PDF seçildi. Kişi ve dosya eşleşmelerini görmek "
+                                      "için “Belgeleri denetle”yi seçin.", text_color=UI["muted"])
+        self._log(f"[SEÇİCİ] {len(dosyalar)} kişisel PDF seçildi.\n")
         self._set_status("Belge kaynağı seçildi", "info")
 
     def _belge_kaynagi(self, park):
@@ -1758,7 +1801,7 @@ class IzinGUI:
         r3.pack(fill="x")
         ctk.CTkEntry(r3, textvariable=self.dgs_excel, height=40, corner_radius=14, fg_color=UI["input"],
                      border_color=UI["border"], text_color=UI["text"]).pack(side="left", fill="x", expand=True)
-        ctk.CTkButton(r3, text="DOSYA SEÇ", command=self._pick_dgs_excel, width=112, height=40,
+        ctk.CTkButton(r3, text="EXCEL SEÇ", command=self._pick_dgs_excel, width=112, height=40,
                       corner_radius=14, fg_color=UI["card_hover"], hover_color=UI["border"],
                       text_color=UI["text"], font=("Helvetica", 10, "bold")).pack(side="left", padx=(8, 0))
         ctk.CTkButton(b3, text="Excel formatını görüntüle  →", command=self._info_dgs_excel, height=28,
